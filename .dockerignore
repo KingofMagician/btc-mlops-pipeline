@@ -1,0 +1,12 @@
+.git
+.venv
+__pycache__
+*.pyc
+data
+models
+tests
+dags
+kubeflow
+k8s
+.github
+*.md
