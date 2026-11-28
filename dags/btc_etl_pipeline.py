@@ -45,9 +45,7 @@ with DAG(
         task_id="fetch_data",
         bash_command=f"cd {APP_DIR} && {PY} -m src.etl_fetch",
     )
-    preprocess = PythonOperator(
-        task_id="preprocess_features", python_callable=preprocess_features
-    )
+    preprocess = PythonOperator(task_id="preprocess_features", python_callable=preprocess_features)
     # train_forecast exits 1 when MAPE > MAPE_THRESHOLD, so the model is not registered
     train_evaluate = BashOperator(
         task_id="train_evaluate",
