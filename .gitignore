@@ -6,3 +6,4 @@ models/*.pkl
 .pytest_cache/
 .env
 logs/
+Ass_3
