@@ -1,0 +1,255 @@
+# PIPELINE DEFINITION
+# Name: btc-forecast-pipeline
+# Description: Ingest BTC-USD, build features, train a 7-day XGBoost forecaster
+# Inputs:
+#    horizon: int [Default: 7.0]
+#    mape_threshold: float [Default: 15.0]
+#    start_date: str [Default: '2018-01-01']
+components:
+  comp-features:
+    executorLabel: exec-features
+    inputDefinitions:
+      artifacts:
+        raw_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+    outputDefinitions:
+      artifacts:
+        features_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+  comp-ingest:
+    executorLabel: exec-ingest
+    inputDefinitions:
+      parameters:
+        start_date:
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        raw_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+  comp-train:
+    executorLabel: exec-train
+    inputDefinitions:
+      artifacts:
+        features_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+      parameters:
+        horizon:
+          parameterType: NUMBER_INTEGER
+        mape_threshold:
+          parameterType: NUMBER_DOUBLE
+    outputDefinitions:
+      artifacts:
+        metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+        model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+deploymentSpec:
+  executors:
+    exec-features:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - features
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'pandas'  &&\
+          \  python3 -m pip install --quiet --no-warn-script-location 'kfp==2.18.2'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef features(raw_data: Input[Dataset], features_data: Output[Dataset]):\n\
+          \    import pandas as pd\n\n    df = pd.read_csv(raw_data.path, index_col=0,\
+          \ parse_dates=True).sort_index()\n    out = pd.DataFrame(index=df.index)\n\
+          \    out[\"Close\"] = df[\"Close\"]\n    out[\"ma7\"] = df[\"Close\"].rolling(7).mean()\n\
+          \    out[\"ma30\"] = df[\"Close\"].rolling(30).mean()\n    out[\"volatility\"\
+          ] = df[\"Close\"].pct_change().rolling(7).std()\n    for lag in (1, 2, 3,\
+          \ 7):\n        out[f\"lag{lag}\"] = df[\"Close\"].shift(lag)\n    out =\
+          \ out.dropna()\n    out.to_csv(features_data.path)\n    print(f\"Built {out.shape[1]}\
+          \ columns over {len(out)} rows\")\n\n"
+        image: python:3.11-slim
+    exec-ingest:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - ingest
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'yfinance' 'pandas'\
+          \  &&  python3 -m pip install --quiet --no-warn-script-location 'kfp==2.18.2'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef ingest(start_date: str, raw_data: Output[Dataset]):\n    import\
+          \ pandas as pd\n    import yfinance as yf\n\n    df = yf.download(\n   \
+          \     \"BTC-USD\", start=start_date, interval=\"1d\", auto_adjust=True,\
+          \ progress=False\n    )\n    if df.empty:\n        raise RuntimeError(\"\
+          No data returned from yfinance\")\n    if isinstance(df.columns, pd.MultiIndex):\n\
+          \        df.columns = df.columns.get_level_values(0)\n    df = df[[\"Open\"\
+          , \"High\", \"Low\", \"Close\", \"Volume\"]].dropna()\n    df.index.name\
+          \ = \"Date\"\n    df.to_csv(raw_data.path)\n    print(f\"Ingested {len(df)}\
+          \ rows\")\n\n"
+        image: python:3.11-slim
+    exec-train:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - train
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'pandas' 'numpy'\
+          \ 'scikit-learn' 'xgboost' 'joblib'  &&  python3 -m pip install --quiet\
+          \ --no-warn-script-location 'kfp==2.18.2' '--no-deps' 'typing-extensions>=3.7.4,<5;\
+          \ python_version<\"3.9\"' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef train(\n    features_data: Input[Dataset],\n    horizon: int,\n\
+          \    mape_threshold: float,\n    model: Output[Model],\n    metrics: Output[Metrics],\n\
+          ):\n    import joblib\n    import numpy as np\n    import pandas as pd\n\
+          \    from sklearn.multioutput import MultiOutputRegressor\n    from xgboost\
+          \ import XGBRegressor\n\n    df = pd.read_csv(features_data.path, index_col=0,\
+          \ parse_dates=True)\n    cols = list(df.columns)\n    targets = [f\"t+{i}\"\
+          \ for i in range(1, horizon + 1)]\n    y = pd.concat([df[\"Close\"].shift(-i)\
+          \ for i in range(1, horizon + 1)], axis=1)\n    y.columns = targets\n  \
+          \  data = df.join(y).dropna()\n\n    def make():\n        return MultiOutputRegressor(\n\
+          \            XGBRegressor(\n                n_estimators=300,\n        \
+          \        max_depth=3,\n                learning_rate=0.03,\n           \
+          \     subsample=0.8,\n                random_state=42,\n               \
+          \ n_jobs=1,\n            )\n        )\n\n    # Hold out the last `horizon`\
+          \ days, train only on rows that end before them\n    cut = len(df) - horizon\n\
+          \    fit_rows = data.iloc[: cut - horizon]\n    check = make().fit(fit_rows[cols],\
+          \ fit_rows[targets])\n    pred = check.predict(df.iloc[[cut - 1]][cols])[0]\n\
+          \    actual = df[\"Close\"].iloc[cut:].to_numpy()\n    err = pred - actual\n\
+          \    mae = float(np.mean(np.abs(err)))\n    rmse = float(np.sqrt(np.mean(err**2)))\n\
+          \    mape = float(np.mean(np.abs(err / actual)) * 100)\n    metrics.log_metric(\"\
+          mae\", mae)\n    metrics.log_metric(\"rmse\", rmse)\n    metrics.log_metric(\"\
+          mape\", mape)\n    print(f\"MAE={mae:.2f} RMSE={rmse:.2f} MAPE={mape:.2f}%\"\
+          )\n\n    if mape > mape_threshold:\n        raise ValueError(f\"MAPE {mape:.2f}%\
+          \ > {mape_threshold}%, model not registered\")\n\n    final = make().fit(data[cols],\
+          \ data[targets])\n    joblib.dump({\"model\": final, \"features\": cols,\
+          \ \"horizon\": horizon}, model.path)\n    model.metadata[\"mape\"] = mape\n\
+          \n"
+        image: python:3.11
+pipelineInfo:
+  description: Ingest BTC-USD, build features, train a 7-day XGBoost forecaster
+  name: btc-forecast-pipeline
+root:
+  dag:
+    tasks:
+      features:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-features
+        dependentTasks:
+        - ingest
+        inputs:
+          artifacts:
+            raw_data:
+              taskOutputArtifact:
+                outputArtifactKey: raw_data
+                producerTask: ingest
+        taskInfo:
+          name: features
+      ingest:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-ingest
+        inputs:
+          parameters:
+            start_date:
+              componentInputParameter: start_date
+        taskInfo:
+          name: ingest
+      train:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-train
+        dependentTasks:
+        - features
+        inputs:
+          artifacts:
+            features_data:
+              taskOutputArtifact:
+                outputArtifactKey: features_data
+                producerTask: features
+          parameters:
+            horizon:
+              componentInputParameter: horizon
+            mape_threshold:
+              componentInputParameter: mape_threshold
+        taskInfo:
+          name: train
+  inputDefinitions:
+    parameters:
+      horizon:
+        defaultValue: 7.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      mape_threshold:
+        defaultValue: 15.0
+        isOptional: true
+        parameterType: NUMBER_DOUBLE
+      start_date:
+        defaultValue: '2018-01-01'
+        isOptional: true
+        parameterType: STRING
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.18.2
