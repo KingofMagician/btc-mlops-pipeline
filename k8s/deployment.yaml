@@ -1,0 +1,58 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: btc-api
+  labels:
+    app: btc-api
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: btc-api
+  template:
+    metadata:
+      labels:
+        app: btc-api
+    spec:
+      securityContext:
+        fsGroup: 10001
+      containers:
+        - name: api
+          image: ghcr.io/kingofmagician/btc-forecast-api:latest
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c"]
+          args:
+            - exec gunicorn --bind 0.0.0.0:${PORT} --workers 1 --threads 2 --timeout 60 --access-logfile - app:app
+          ports:
+            - containerPort: 5000
+          envFrom:
+            - configMapRef:
+                name: btc-api-config
+            - secretRef:
+                name: btc-api-secret
+          volumeMounts:
+            - name: models
+              mountPath: /app/models
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: btc-models-pvc
